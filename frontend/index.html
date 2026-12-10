@@ -1,0 +1,1199 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CrowdRoute Optimizer — Non-Overlapping Entry/Exit Corridor Planner</title>
+  <meta name="description"
+    content="Capacity-aware min-cost flow optimization system for computing non-overlapping crowd entry and exit routes at large-scale public events." />
+
+  <!-- Leaflet map -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+
+  <!-- Fonts -->
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap"
+    rel="stylesheet" />
+
+  <style>
+    /* ── Reset & tokens ──────────────────────────────────────────────────────── */
+    *,
+    *::before,
+    *::after {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+
+    :root {
+      /* Base light theme tokens */
+      --bg: #f5f5f7;
+      --surface: #ffffff;
+      --surface2: #f3f4f6;
+      --border: rgba(15, 23, 42, 0.08);
+      --border-glow: rgba(129, 140, 248, 0.3);
+      --text: #020617;
+      --text-muted: #6b7280;
+      --text-dim: #4b5563;
+      /* Entry / exit route colors tuned for light basemap visibility */
+      --entry: #16a34a;
+      --entry-soft: #16a34a;
+      --entry-glow: rgba(22, 163, 74, 0.35);
+      --exit: #ea580c;
+      --exit-soft: #ea580c;
+      --exit-glow: rgba(234, 88, 12, 0.35);
+      --accent: #4f46e5;
+      --accent2: #7c3aed;
+      --success: #16a34a;
+      --error: #b91c1c;
+      --radius: 12px;
+      --radius-lg: 18px;
+      --marker-label-bg: rgba(255, 255, 255, 0.98);
+      --marker-label-border: rgba(148, 163, 184, 0.9);
+      --marker-label-text: #111827;
+    }
+
+    html,
+    body {
+      height: 100%;
+    }
+
+    body {
+      font-family: 'Inter', system-ui, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+      min-height: 100vh;
+    }
+
+    /* ── Scrollbar ───────────────────────────────────────────────────────────── */
+    ::-webkit-scrollbar {
+      width: 6px;
+    }
+
+    ::-webkit-scrollbar-track {
+      background: transparent;
+    }
+
+    ::-webkit-scrollbar-thumb {
+      background: rgba(99, 102, 241, 0.4);
+      border-radius: 4px;
+    }
+
+    /* ── Header ─────────────────────────────────────────────────────────────── */
+    .header {
+      position: relative;
+      overflow: hidden;
+      background: linear-gradient(135deg, #e5e7eb 0%, #ffffff 50%, #e5e7eb 100%);
+      border-bottom: 1px solid var(--border);
+      padding: 36px 0 28px;
+    }
+
+    .header::before {
+      content: '';
+      position: absolute;
+      inset: 0;
+      background:
+        radial-gradient(ellipse 60% 80% at 20% 50%, rgba(129, 140, 248, 0.18) 0%, transparent 60%),
+        radial-gradient(ellipse 50% 60% at 80% 40%, rgba(167, 139, 250, 0.16) 0%, transparent 55%);
+      pointer-events: none;
+    }
+
+    .header-inner {
+      position: relative;
+      max-width: 1400px;
+      margin: 0 auto;
+      padding: 0 32px;
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 24px;
+      flex-wrap: wrap;
+    }
+
+    .header-brand {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+
+    .logo-pill {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      width: 46px;
+      height: 46px;
+      background: linear-gradient(135deg, var(--accent), var(--accent2));
+      border-radius: 12px;
+      font-size: 22px;
+      box-shadow: 0 0 24px rgba(99, 102, 241, 0.45);
+      flex-shrink: 0;
+    }
+
+    .header-titles h1 {
+      font-size: 22px;
+      font-weight: 700;
+      color: #fff;
+      letter-spacing: -0.4px;
+      line-height: 1.2;
+    }
+
+    .header-titles p {
+      color: #94a3b8;
+      font-size: 13.5px;
+      margin-top: 3px;
+    }
+
+    .algo-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: rgba(99, 102, 241, 0.15);
+      border: 1px solid rgba(99, 102, 241, 0.3);
+      color: #a5b4fc;
+      font-size: 12px;
+      font-weight: 500;
+      padding: 5px 12px;
+      border-radius: 999px;
+      letter-spacing: 0.3px;
+    }
+
+    /* ── Layout ──────────────────────────────────────────────────────────────── */
+    .layout {
+      max-width: 1400px;
+      margin: 0 auto;
+      padding: 28px 32px 40px;
+      display: grid;
+      grid-template-columns: 340px 1fr;
+      gap: 24px;
+      align-items: start;
+    }
+
+    /* ── Sidebar ─────────────────────────────────────────────────────────────── */
+    .sidebar {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      overflow: hidden;
+    }
+
+    .panel-header {
+      padding: 16px 20px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface2);
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .panel-icon {
+      width: 28px;
+      height: 28px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 7px;
+      font-size: 13px;
+      flex-shrink: 0;
+    }
+
+    .panel-icon.blue {
+      background: rgba(59, 130, 246, 0.18);
+    }
+
+    .panel-icon.amber {
+      background: rgba(245, 158, 11, 0.18);
+    }
+
+    .panel-icon.purple {
+      background: rgba(99, 102, 241, 0.18);
+    }
+
+    .panel-icon.green {
+      background: rgba(16, 185, 129, 0.18);
+    }
+
+    .panel-title {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--text);
+    }
+
+    .panel-sub {
+      font-size: 11.5px;
+      color: var(--text-muted);
+      margin-top: 1px;
+    }
+
+    .panel-body {
+      padding: 20px;
+    }
+
+    /* ── Form controls ───────────────────────────────────────────────────────── */
+    .field+.field {
+      margin-top: 14px;
+    }
+
+    .field label {
+      display: block;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-dim);
+      text-transform: uppercase;
+      letter-spacing: 0.6px;
+      margin-bottom: 7px;
+    }
+
+    .field select,
+    .field input[type="range"] {
+      width: 100%;
+      background: #0d1117;
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-size: 13.5px;
+      font-family: inherit;
+      transition: border-color .15s;
+      appearance: none;
+      -webkit-appearance: none;
+    }
+
+    .field select {
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='7' viewBox='0 0 12 7'%3E%3Cpath d='M1 1l5 5 5-5' stroke='%2364748b' stroke-width='1.5' fill='none' stroke-linecap='round'/%3E%3C/svg%3E");
+      background-repeat: no-repeat;
+      background-position: right 12px center;
+      padding-right: 36px;
+      cursor: pointer;
+    }
+
+    .field select:focus,
+    .field select:hover {
+      border-color: rgba(99, 102, 241, 0.5);
+      outline: none;
+    }
+
+    /* range slider */
+    .range-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .field input[type="range"] {
+      padding: 0;
+      height: 4px;
+      cursor: pointer;
+      accent-color: var(--accent);
+      border: none;
+    }
+
+    .range-val {
+      font-size: 12px;
+      font-family: 'JetBrains Mono', monospace;
+      color: #a5b4fc;
+      min-width: 38px;
+      text-align: right;
+    }
+
+    /* ── Button ──────────────────────────────────────────────────────────────── */
+    .btn-primary {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      background: linear-gradient(135deg, var(--accent) 0%, var(--accent2) 100%);
+      color: #fff;
+      border: none;
+      border-radius: 10px;
+      padding: 13px 20px;
+      font-size: 14px;
+      font-weight: 600;
+      font-family: inherit;
+      cursor: pointer;
+      transition: all .2s;
+      margin-top: 18px;
+      box-shadow: 0 0 20px rgba(99, 102, 241, 0.3);
+      position: relative;
+      overflow: hidden;
+    }
+
+    .btn-primary::before {
+      content: '';
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(135deg, rgba(255, 255, 255, 0.12) 0%, transparent 60%);
+      opacity: 0;
+      transition: opacity .2s;
+    }
+
+    .btn-primary:hover:not(:disabled)::before {
+      opacity: 1;
+    }
+
+    .btn-primary:hover:not(:disabled) {
+      transform: translateY(-1px);
+      box-shadow: 0 0 32px rgba(99, 102, 241, 0.5);
+    }
+
+    .btn-primary:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+      transform: none;
+    }
+
+    /* spinner inside button */
+    .btn-spinner {
+      width: 15px;
+      height: 15px;
+      border: 2px solid rgba(255, 255, 255, 0.3);
+      border-top-color: #fff;
+      border-radius: 50%;
+      animation: spin .7s linear infinite;
+      display: none;
+    }
+
+    .loading .btn-spinner {
+      display: block;
+    }
+
+    @keyframes spin {
+      to {
+        transform: rotate(360deg);
+      }
+    }
+
+    /* ── Status ──────────────────────────────────────────────────────────────── */
+    .status-bar {
+      font-size: 12.5px;
+      border-radius: 8px;
+      padding: 10px 14px;
+      margin-top: 12px;
+      line-height: 1.4;
+      display: none;
+      border: 1px solid;
+    }
+
+    .status-bar.show {
+      display: block;
+    }
+
+    .status-bar.info {
+      background: rgba(99, 102, 241, 0.1);
+      border-color: rgba(99, 102, 241, 0.3);
+      color: #a5b4fc;
+    }
+
+    .status-bar.success {
+      background: rgba(16, 185, 129, 0.1);
+      border-color: rgba(16, 185, 129, 0.35);
+      color: #6ee7b7;
+    }
+
+    .status-bar.error {
+      background: rgba(239, 68, 68, 0.1);
+      border-color: rgba(239, 68, 68, 0.35);
+      color: #fca5a5;
+    }
+
+    /* ── Metrics panel ───────────────────────────────────────────────────────── */
+    .metrics-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+
+    .metric-card {
+      background: #0d1117;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px 12px;
+      text-align: center;
+    }
+
+    .metric-val {
+      font-size: 24px;
+      font-weight: 700;
+      font-family: 'JetBrains Mono', monospace;
+      line-height: 1;
+    }
+
+    .metric-val.entry {
+      color: var(--entry);
+    }
+
+    .metric-val.exit {
+      color: var(--exit);
+    }
+
+    .metric-val.overlap {
+      color: var(--accent2);
+    }
+
+    .metric-val.green {
+      color: var(--success);
+    }
+
+    .metric-label {
+      font-size: 10.5px;
+      color: var(--text-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      margin-top: 5px;
+    }
+
+    /* ── Algorithm info ──────────────────────────────────────────────────────── */
+    .algo-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      padding: 9px 0;
+      border-bottom: 1px solid var(--border);
+      font-size: 12.5px;
+    }
+
+    .algo-row:last-child {
+      border-bottom: none;
+      padding-bottom: 0;
+    }
+
+    .algo-key {
+      color: var(--text-muted);
+      flex: 0 0 auto;
+      padding-right: 10px;
+      line-height: 1.4;
+    }
+
+    .algo-val {
+      color: #c7d2fe;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 11.5px;
+      text-align: right;
+      line-height: 1.4;
+    }
+
+    /* ── Legend ──────────────────────────────────────────────────────────────── */
+    .legend {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .legend-item {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 12.5px;
+      color: var(--text-dim);
+    }
+
+    .legend-line {
+      width: 32px;
+      height: 4px;
+      border-radius: 2px;
+      flex-shrink: 0;
+    }
+
+    .legend-dot {
+      width: 11px;
+      height: 11px;
+      border-radius: 50%;
+      flex-shrink: 0;
+    }
+
+    /* ── Main map area ───────────────────────────────────────────────────────── */
+    .map-area {
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+
+    .map-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 20px;
+    }
+
+    .map-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      transition: border-color .25s;
+    }
+
+    .map-card.active-entry {
+      border-color: rgba(59, 130, 246, 0.4);
+      box-shadow: 0 0 24px rgba(59, 130, 246, 0.1);
+    }
+
+    .map-card.active-exit {
+      border-color: rgba(245, 158, 11, 0.4);
+      box-shadow: 0 0 24px rgba(245, 158, 11, 0.1);
+    }
+
+    .map-card-header {
+      padding: 14px 18px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface2);
+    }
+
+    .map-card-title {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .map-dir-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      flex-shrink: 0;
+    }
+
+    .map-dir-dot.entry {
+      background: var(--entry);
+      box-shadow: 0 0 8px var(--entry-glow);
+    }
+
+    .map-dir-dot.exit {
+      background: var(--exit);
+      box-shadow: 0 0 8px var(--exit-glow);
+    }
+
+    .map-card-header h3 {
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--text);
+    }
+
+    .map-card-header p {
+      font-size: 11.5px;
+      color: var(--text-muted);
+    }
+
+    .map-badge {
+      font-size: 10.5px;
+      font-weight: 600;
+      padding: 3px 9px;
+      border-radius: 999px;
+      letter-spacing: 0.3px;
+    }
+
+    .map-badge.entry {
+      background: rgba(59, 130, 246, 0.15);
+      color: #93c5fd;
+      border: 1px solid rgba(59, 130, 246, 0.25);
+    }
+
+    .map-badge.exit {
+      background: rgba(245, 158, 11, 0.15);
+      color: #fcd34d;
+      border: 1px solid rgba(245, 158, 11, 0.25);
+    }
+
+    .map-container {
+      height: 420px;
+      width: 100%;
+      flex-shrink: 0;
+    }
+
+    .map-stats {
+      padding: 14px 18px;
+      display: none;
+      border-top: 1px solid var(--border);
+      background: var(--surface2);
+      gap: 20px;
+      flex-direction: row;
+    }
+
+    .map-stats.show {
+      display: flex;
+    }
+
+    .map-stat {
+      text-align: center;
+      flex: 1;
+    }
+
+    .map-stat-val {
+      font-size: 20px;
+      font-weight: 700;
+      font-family: 'JetBrains Mono', monospace;
+      color: var(--text);
+    }
+
+    .map-stat-key {
+      font-size: 10px;
+      color: var(--text-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      margin-top: 3px;
+    }
+
+    /* Taller container for combined map */
+    .map-container.tall {
+      height: 520px;
+    }
+
+    /* Combined map card active glow */
+    .map-card.active-combined {
+      border-color: rgba(139, 92, 246, 0.45);
+      box-shadow: 0 0 28px rgba(139, 92, 246, 0.12);
+    }
+
+    /* Inline legend chips inside combined header */
+    .corridor-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11.5px;
+      font-weight: 500;
+      padding: 4px 10px;
+      border-radius: 999px;
+    }
+
+    .corridor-chip.entry {
+      background: rgba(34, 197, 94, 0.12);
+      border: 1px solid rgba(34, 197, 94, 0.4);
+      color: #16a34a;
+    }
+
+    .corridor-chip.exit {
+      background: rgba(248, 113, 22, 0.12);
+      border: 1px solid rgba(248, 113, 22, 0.4);
+      color: #f97316;
+    }
+
+    .chip-line {
+      display: inline-block;
+      width: 22px;
+      height: 4px;
+      border-radius: 2px;
+    }
+
+    /* ── Overlap vis bar ─────────────────────────────────────────────────────── */
+    .overlap-section {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 20px;
+    }
+
+    .overlap-title {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--text-dim);
+      text-transform: uppercase;
+      letter-spacing: 0.6px;
+      margin-bottom: 14px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .overlap-row {
+      margin-bottom: 12px;
+    }
+
+    .overlap-row:last-child {
+      margin-bottom: 0;
+    }
+
+    .overlap-label-row {
+      display: flex;
+      justify-content: space-between;
+      margin-bottom: 5px;
+      font-size: 12px;
+    }
+
+    .overlap-label {
+      color: var(--text-dim);
+    }
+
+    .overlap-pct {
+      font-family: 'JetBrains Mono', monospace;
+      color: #a5b4fc;
+      font-size: 11.5px;
+    }
+
+    .progress-bg {
+      height: 6px;
+      background: rgba(255, 255, 255, 0.06);
+      border-radius: 4px;
+      overflow: hidden;
+    }
+
+    .progress-fill {
+      height: 100%;
+      border-radius: 4px;
+      transition: width .6s ease;
+    }
+
+    .progress-fill.entry {
+      background: linear-gradient(90deg, #22c55e, #4ade80);
+    }
+
+    .progress-fill.exit {
+      background: linear-gradient(90deg, #f97316, #fdba74);
+    }
+
+    .progress-fill.overlap {
+      background: linear-gradient(90deg, #6366f1, #a78bfa);
+    }
+
+    /* ── Marker labels & map legend overlay ───────────────────────────────────── */
+    .marker-label {
+      background: var(--marker-label-bg);
+      border: 1px solid var(--marker-label-border);
+      color: var(--marker-label-text);
+      padding: 2px 6px;
+      font-size: 11px;
+      border-radius: 999px;
+      box-shadow: 0 4px 10px rgba(15, 23, 42, 0.4);
+      white-space: nowrap;
+    }
+
+    .marker-label-entry {
+      border-color: rgba(22, 163, 74, 0.7);
+    }
+
+    .marker-label-gate {
+      border-color: rgba(234, 88, 12, 0.8);
+    }
+
+    .map-legend-overlay {
+      background: rgba(255, 255, 255, 0.96);
+      color: #111827;
+      padding: 8px 10px;
+      border-radius: 10px;
+      border: 1px solid rgba(148, 163, 184, 0.6);
+      font-size: 11px;
+      line-height: 1.4;
+      box-shadow: 0 8px 20px rgba(15, 23, 42, 0.12);
+    }
+
+    .map-legend-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-bottom: 4px;
+    }
+
+    .map-legend-row:last-child {
+      margin-bottom: 0;
+    }
+
+    .map-legend-swatch-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      flex-shrink: 0;
+    }
+
+    .map-legend-swatch-line {
+      width: 24px;
+      height: 3px;
+      border-radius: 999px;
+      flex-shrink: 0;
+    }
+
+    .overlap-badge {
+      font-size: 11px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-weight: 600;
+      letter-spacing: 0.3px;
+      border: 1px solid transparent;
+    }
+
+    .overlap-badge.good {
+      background: rgba(22, 163, 74, 0.12);
+      color: #4ade80;
+      border-color: rgba(34, 197, 94, 0.6);
+    }
+
+    .overlap-badge.warn {
+      background: rgba(248, 113, 22, 0.12);
+      color: #fed7aa;
+      border-color: rgba(248, 113, 22, 0.7);
+    }
+
+    /* ── Responsive ──────────────────────────────────────────────────────────── */
+    @media (max-width: 1100px) {
+      .layout {
+        grid-template-columns: 1fr;
+      }
+
+      .map-row {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    @media (max-width: 700px) {
+      .layout {
+        padding: 18px 16px 32px;
+      }
+
+      .header-inner {
+        padding: 0 16px;
+        flex-direction: column;
+        gap: 12px;
+      }
+    }
+  </style>
+</head>
+
+<body>
+
+  <!-- ── Header ───────────────────────────────────────────────────────────── -->
+  <header class="header">
+  <div class="header-inner">
+      <div class="header-brand">
+        <div class="logo-pill" aria-hidden="true">🗺</div>
+        <div class="header-titles">
+          <h1>CrowdRoute Optimizer</h1>
+          <p>Non-Overlapping Entry &amp; Exit Corridor Planner for Large-Scale Events</p>
+        </div>
+      </div>
+
+      <div style="display:flex; flex-direction:column; gap:7px; align-items:flex-end;">
+        <span class="algo-badge">
+          ⚙ Optimization Model: Min-Cost Flow ILP
+        </span>
+        <span class="algo-badge"
+          style="background:rgba(248,113,22,0.12); border-color:rgba(248,113,22,0.3); color:#fed7aa;">
+          🔒 Disjoint Corridor Constraints
+        </span>
+        <button id="themeToggle"
+          style="margin-top:4px; font-size:11px; padding:4px 10px; border-radius:999px; border:1px solid var(--border); background:rgba(15,23,42,0.85); color:var(--text-dim); cursor:pointer;">
+          Screenshot Light Theme
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- ── Main layout ──────────────────────────────────────────────────────── -->
+  <div class="layout">
+
+    <!-- ── Sidebar ── -->
+    <aside class="sidebar">
+
+      <!-- Route configuration -->
+      <div class="panel">
+        <div class="panel-header">
+          <div class="panel-icon blue">⚡</div>
+          <div>
+            <div class="panel-title">Route Configuration</div>
+            <div class="panel-sub">Select source and destination nodes</div>
+          </div>
+        </div>
+        <div class="panel-body">
+          <div class="field">
+            <label>Entry Zone (Source)</label>
+            <select id="selParking">
+              <option value="">— Select entry zone —</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label>Event Gate (Destination)</label>
+            <select id="selGhat">
+              <option value="">— Select event gate —</option>
+            </select>
+          </div>
+
+          <button id="btnCalculate" class="btn-primary">
+            <div class="btn-spinner" id="btnSpinner"></div>
+            <span id="btnText">Compute Optimal Routes</span>
+          </button>
+
+          <div id="status" class="status-bar info show">
+            Select an entry zone and event gate to begin route optimization.
+          </div>
+        </div>
+      </div>
+
+      <!-- Algorithm parameters -->
+      <div class="panel">
+        <div class="panel-header">
+          <div class="panel-icon purple">🧮</div>
+          <div>
+            <div class="panel-title">Optimization Model</div>
+            <div class="panel-sub">
+              Optimization Model: Min-Cost Flow Integer Linear Programming (ILP) with Disjoint Corridor Constraints
+            </div>
+          </div>
+        </div>
+        <div class="panel-body">
+          <div class="algo-row">
+            <span class="algo-key">Objective</span>
+            <span class="algo-val">min Σ flow · cost</span>
+          </div>
+          <div class="algo-row">
+            <span class="algo-key">Constraints</span>
+            <span class="algo-val">Capacity + Disjointness</span>
+          </div>
+          <div class="algo-row">
+            <span class="algo-key">Solver</span>
+            <span class="algo-val">PuLP / CBC</span>
+          </div>
+          <div class="algo-row">
+            <span class="algo-key">Overlap buffer</span>
+            <span class="algo-val">2.5 m corridor</span>
+          </div>
+          <div class="algo-row">
+            <span class="algo-key">Exit exploration</span>
+            <span class="algo-val">4 detour waypoints</span>
+          </div>
+          <div class="algo-row">
+            <span class="algo-key">Nudge rounds</span>
+            <span class="algo-val">4 × lateral offsets</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Legend -->
+      <div class="panel">
+        <div class="panel-header">
+          <div class="panel-icon green">🗺</div>
+          <div>
+            <div class="panel-title">Map Legend</div>
+            <div class="panel-sub">Route and marker types</div>
+          </div>
+        </div>
+        <div class="panel-body">
+          <div class="legend">
+            <div class="legend-item">
+              <div class="legend-dot"
+                style="background:var(--entry); box-shadow:0 0 6px var(--entry-glow); border:2px solid rgba(255,255,255,0.85);">
+              </div>
+              Entry Zone (source) marker
+            </div>
+            <div class="legend-item">
+              <div class="legend-dot"
+                style="background:var(--error); box-shadow:0 0 6px rgba(248,113,22,0.7); border:2px solid rgba(255,255,255,0.85);">
+              </div>
+              Event Gate (destination) marker
+            </div>
+            <div class="legend-item">
+              <div class="legend-line"
+                style="background:var(--entry); box-shadow:0 0 6px var(--entry-glow); border-radius:999px;"></div>
+              Entry Corridor (green line)
+            </div>
+            <div class="legend-item">
+              <div class="legend-line"
+                style="background:var(--exit); box-shadow:0 0 6px var(--exit-glow); border-radius:999px;"></div>
+              Exit Corridor (red / orange line)
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Live metrics -->
+      <div class="panel" id="metricsPanel" style="display:none;">
+        <div class="panel-header">
+          <div class="panel-icon amber">📊</div>
+          <div>
+            <div class="panel-title">Route Metrics</div>
+            <div class="panel-sub">Computed solution statistics</div>
+          </div>
+          <span id="overlapBadge" class="overlap-badge" style="display:none;"></span>
+        </div>
+        <div class="panel-body">
+          <div class="metrics-grid">
+            <div class="metric-card">
+              <div class="metric-val entry" id="mEntryDur">—</div>
+              <div class="metric-label">Entry Duration (min)</div>
+            </div>
+            <div class="metric-card">
+              <div class="metric-val exit" id="mExitDur">—</div>
+              <div class="metric-label">Exit Duration (min)</div>
+            </div>
+            <div class="metric-card">
+              <div class="metric-val entry" id="mEntryDist">—</div>
+              <div class="metric-label">Entry Distance (km)</div>
+            </div>
+            <div class="metric-card">
+              <div class="metric-val exit" id="mExitDist">—</div>
+              <div class="metric-label">Exit Distance (km)</div>
+            </div>
+            <div class="metric-card" style="grid-column:span 2;">
+              <div class="metric-val overlap" id="mOverlap">—</div>
+              <div class="metric-label">Entry–Exit Corridor Overlap</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+    </aside>
+
+    <!-- ── Map area ── -->
+    <main class="map-area">
+
+      <!-- Route maps -->
+      <div class="map-row">
+
+        <!-- Entry map -->
+        <div class="map-card" id="cardEntry">
+          <div class="map-card-header">
+            <div class="map-card-title">
+              <div class="map-dir-dot entry"></div>
+              <div>
+                <h3>Entry Corridors</h3>
+                <p>Optimised inbound paths · source → gate</p>
+              </div>
+            </div>
+            <span class="map-badge entry">ENTRY</span>
+          </div>
+          <div id="mapEntry" class="map-container"></div>
+          <div id="entryStats" class="map-stats">
+            <div class="map-stat">
+              <div class="map-stat-val" id="entryDuration">—</div>
+              <div class="map-stat-key">Duration (min)</div>
+            </div>
+            <div class="map-stat">
+              <div class="map-stat-val" id="entryDistance">—</div>
+              <div class="map-stat-key">Distance (km)</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Exit map -->
+        <div class="map-card" id="cardExit">
+          <div class="map-card-header">
+            <div class="map-card-title">
+              <div class="map-dir-dot exit"></div>
+              <div>
+                <h3>Exit Corridors</h3>
+                <p>Non-overlapping outbound paths · gate → source</p>
+              </div>
+            </div>
+            <span class="map-badge exit">EXIT</span>
+          </div>
+          <div id="mapExit" class="map-container"></div>
+          <div id="exitStats" class="map-stats">
+            <div class="map-stat">
+              <div class="map-stat-val" id="exitDuration">—</div>
+              <div class="map-stat-key">Duration (min)</div>
+            </div>
+            <div class="map-stat">
+              <div class="map-stat-val" id="exitDistance">—</div>
+              <div class="map-stat-key">Distance (km)</div>
+            </div>
+          </div>
+        </div>
+
+      </div>
+
+      <!-- Overlap visualization bar -->
+      <div class="overlap-section" id="overlapSection" style="display:none;">
+        <div class="overlap-title">
+          📐 Corridor Overlap Analysis
+        </div>
+
+        <div class="overlap-row">
+          <div class="overlap-label-row">
+            <span class="overlap-label">Entry corridor length</span>
+            <span class="overlap-pct" id="barEntryPct">—</span>
+          </div>
+          <div class="progress-bg">
+            <div class="progress-fill entry" id="barEntry" style="width:0%"></div>
+          </div>
+        </div>
+
+        <div class="overlap-row">
+          <div class="overlap-label-row">
+            <span class="overlap-label">Exit corridor length</span>
+            <span class="overlap-pct" id="barExitPct">—</span>
+          </div>
+          <div class="progress-bg">
+            <div class="progress-fill exit" id="barExit" style="width:0%"></div>
+          </div>
+        </div>
+
+        <div class="overlap-row">
+          <div class="overlap-label-row">
+            <span class="overlap-label">Shared corridor overlap (normalised)</span>
+            <span class="overlap-pct" id="barOverlapPct">—</span>
+          </div>
+          <div class="progress-bg">
+            <div class="progress-fill overlap" id="barOverlap" style="width:0%"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ── Combined View map (full-width) ────────────────────────────── -->
+      <div class="map-card" id="cardCombined">
+        <div class="map-card-header" style="flex-wrap:wrap; gap:12px;">
+          <div class="map-card-title">
+            <!-- dual dots -->
+            <div style="display:flex;gap:4px;">
+              <div class="map-dir-dot entry"></div>
+              <div class="map-dir-dot exit"></div>
+            </div>
+            <div>
+              <h3>Combined View &mdash; Entry &amp; Exit Corridors</h3>
+              <p>Both routes shown simultaneously for direct comparison &amp; disjointness verification</p>
+            </div>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <span class="corridor-chip entry">
+              <span class="chip-line" style="background:#3b82f6;"></span>
+              Entry corridor
+            </span>
+            <span class="corridor-chip exit">
+              <span class="chip-line" style="background:#f59e0b;"></span>
+              Exit corridor
+            </span>
+          </div>
+        </div>
+
+        <div id="mapCombined" class="map-container tall"></div>
+
+        <div id="combinedStats" class="map-stats" style="grid-template-columns:repeat(5,1fr);">
+          <div class="map-stat">
+            <div class="map-stat-val" id="combinedEntryDur" style="color:#93c5fd;">—</div>
+            <div class="map-stat-key">Entry Duration (min)</div>
+          </div>
+          <div class="map-stat">
+            <div class="map-stat-val" id="combinedEntryDist" style="color:#93c5fd;">—</div>
+            <div class="map-stat-key">Entry Distance (km)</div>
+          </div>
+          <div class="map-stat">
+            <div class="map-stat-val" id="combinedExitDur" style="color:#fcd34d;">—</div>
+            <div class="map-stat-key">Exit Duration (min)</div>
+          </div>
+          <div class="map-stat">
+            <div class="map-stat-val" id="combinedExitDist" style="color:#fcd34d;">—</div>
+            <div class="map-stat-key">Exit Distance (km)</div>
+          </div>
+          <div class="map-stat">
+            <div class="map-stat-val" id="combinedOverlap" style="color:#a5b4fc;">—</div>
+            <div class="map-stat-key">Corridor Overlap</div>
+          </div>
+        </div>
+      </div>
+
+    </main>
+
+  </div><!-- /layout -->
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="app.js"></script>
+</body>
+
+</html>
